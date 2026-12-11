@@ -1,0 +1,24 @@
+{
+  "name": "A",
+  "priority": 0,
+  "can_host": true,
+
+  "lock_url": "https://mcsync-lock.YOUR-SUBDOMAIN.workers.dev",
+  "secret": "the-shared-secret-you-set-with-wrangler",
+
+  "server_dir": "server",
+  "server_command": "run.bat",
+  "server_port": 25566,
+  "listen_port": 25565,
+
+  "pack_repo": "https://github.com/YOUR-NAME/our-modpack.git",
+  "pack_branch": "main",
+  "pack_object_format": "sha1",
+
+  "rclone_remote": "b2:your-bucket-name/world",
+  "world_paths": ["world", "server.properties", "ops.json", "whitelist.json",
+                  "banned-players.json", "banned-ips.json", "usercache.json"],
+  "exclude": [],
+
+  "backup_minutes": 10
+}

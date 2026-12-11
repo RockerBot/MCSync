@@ -1,35 +1,17 @@
-﻿# Python
-.venv/
+# Each player's own settings (contains the shared secret)
+mcsync.json
+mcsync-local.json
+mcsync-local.json.tmp
+
+# The Minecraft server folder is its own git repo (the pack) plus B2 data
+server/
+server-backup-*/
+pack-local-changes-*.patch
+
 __pycache__/
-*.py[cod]
-.pytest_cache/
-.mypy_cache/
+worker/node_modules/
+worker/.wrangler/
 
-# Local configuration and secrets
-.env
-.env.*
-config/local.json
-config/peer-*.json
-config/peers.json
-config/secrets*.json
-
-# Minecraft test server - never commit
-test-server/
-client-only-mods/
-
-# MCSync runtime data
-data/
-snapshots/
-logs/
-*.log
-MCSyncData/
-
-# Operating system / editor
-.DS_Store
-Thumbs.db
-.vscode/
-.idea/
-
-local-*
-
-*.zip
+# Invite codes (they contain the secret and the B2 key)
+invite-*.txt
+mcsync.json.old-*

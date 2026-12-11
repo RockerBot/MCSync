@@ -1,64 +1,175 @@
-# MCSync
+# mcsync: take turns hosting one Minecraft server
 
-## Main CLI Usage (all commands from repo root)
+One of you hosts at a time. Everyone always connects Minecraft to **`localhost`**, and mcsync forwards the connection to whoever is hosting. When the host stops, the next player in priority order takes over with the latest world. Players get kicked once and rejoin with the same server entry.
 
-Start the server with sync handling
-```sh
-python -m mcsync.cli server start
+The server folder is stored in two places:
+
+| Part | What's in it | Where it lives | Why there |
+|---|---|---|---|
+| **Pack** | mods, config, libraries, `run.bat`, server jar | private **GitHub** repo | Rarely changes; git downloads only what changed, and there's no daily cap |
+| **World** | `world/`, `server.properties`, ops, whitelist, bans, usercache | **Backblaze B2** | Changes every session; only changed region files are sent |
+
+Everything is free and needs no credit card:
+
+| Piece | Service | Free limit |
+|---|---|---|
+| Private network between your PCs | Tailscale | 6 users |
+| Pack | GitHub private repo | Keep it under about 1 GB; no single file over 100 MB |
+| World | Backblaze B2 | 10 GB stored, about 1 GB downloaded per day |
+| "Who is hosting" lock | Cloudflare Workers + Durable Object | far more than you'll use |
+
+## How it works
+
+- `python mcsync.py` first updates your pack from GitHub. Only the changes are downloaded; the first run downloads the whole pack. Then it checks the lock.
+  - **Someone is hosting:** you're a player. The forwarder on `localhost:25565` passes your connection to their server over Tailscale.
+  - **Nobody is hosting:** you take the lock, download only the world files that changed since you last had the world, and start the server.
+- While hosting, mcsync renews the lock every 20 s and uploads the world every 10 minutes (`backup_minutes`).
+- Type `stop` and mcsync stops the server, uploads the world, and releases the lock. The next waiting player takes over within about 15 s, plus 10 s for each priority step below the top.
+- **If the host's PC crashes,** the lock expires after 90 s and someone else takes over from the last auto-save. When the crashed player comes back, mcsync notices their unsent changes:
+  - If nobody hosted in between, it uploads those changes first.
+  - If someone did, it moves the old files aside to `server-backup-<date>` instead of deleting them.
+
+## Joining a group (friends start here)
+You need a Windows PC, your own GitHub account and Tailscale account (both free), and an **invite code** from the group owner.
+
+1. Accept the invites the owner sends you: Tailscale (by email) and the GitHub modpack repo (by email, or at github.com/notifications).
+2. Get this folder:
+   ```powershell
+   git clone https://github.com/RockerBot/MCSync.git
+   ```
+   (No Git yet? On the GitHub page click *Code → Download ZIP* and unzip it. Setup installs Git for you.)
+3. Double-click **`setup.bat`** and paste your invite code when asked.
+
+Setup installs and checks everything you need: Python, Tailscale, and, if your PC will host, Java 21, rclone, Git, the modpack (about 600 MB) and a firewall rule. Windows may ask for permission a few times; click **Yes**. If something still needs fixing, it tells you what; fix it and run `setup.bat` again.
+
+Then double-click **MCSync** on your desktop (or `play.bat`) and join the server **`localhost`** in Minecraft. Your Minecraft needs the same mods as the server.
+
+## Inviting a friend (the owner)
+1. Invite them to your tailnet (Tailscale admin console → *Users → Invite users*) and add their GitHub account as a collaborator on the modpack repo.
+2. Make their invite code:
+   ```powershell
+   python mcsync.py invite B
+   ```
+   This saves `invite-B.txt` and copies the code to your clipboard. Their hosting order is the next free one; pass `--priority N` to choose it.
+3. Send the code **privately**. It holds the lock secret and the B2 key. Anyone who has it can change your world.
+
+## Setting up a new group (the owner, once)
+You only do this once. Friends who join use the invite code instead.
+
+
+### 1. Tailscale
+1. One person creates a tailnet at tailscale.com and invites the others (up to 6 users free).
+2. Everyone installs Tailscale and signs in.
+3. On every PC that may host, allow the server port through the Windows firewall. Run this in an **admin** PowerShell:
+
+```powershell
+New-NetFirewallRule -DisplayName "mcsync server" -Direction Inbound -Protocol TCP -LocalPort 25566 -Action Allow
 ```
 
-For usage info
-```sh
-python -m mcsync.cli --help
-python -m mcsync.cli server --help
-python -m mcsync.cli snapshot --help
-python -m mcsync.cli replica --help
-python -m mcsync.cli peer --help
+### 2. Git and the pack repo
+1. Install Git:
+```powershell
+winget install Git.Git
 ```
+2. One person creates an **empty private** GitHub repo, for example `our-modpack`, and adds the others as collaborators (*Settings → Collaborators*).
+3. The first time git talks to GitHub, a sign-in window appears. Sign in with your own GitHub account.
 
-## Test Commands (all from repo root)
+### 3. Backblaze B2
+1. Sign up at backblaze.com (no card needed) and create a **private** bucket, for example `ourmc-world`.
+2. In the bucket's *Lifecycle Settings*, choose **"Keep prior versions for this number of days: 7"**. This gives you a free 7-day undo for the world.
+3. Under *Application Keys*, create a key for that bucket. Share the keyID and applicationKey with the group privately.
 
-Run the integration tests
-```sh
-python -m unittest discover -v
+### 4. rclone
+```powershell
+winget install Rclone.Rclone
 ```
-
-Run the unit tests
-```sh
-python -m unittest discover -s tests -v
+```powershell
+rclone config
 ```
+In `rclone config`, make a new remote named `b2`, of type `b2`, using the keyID as *account* and the applicationKey as *key*. Accept the defaults for everything else.
 
-Run checkpoint tests
-```sh
-python -m scripts.test_checkpoint -c 'main()'
+### 5. Lock service
+You need a free Cloudflare account (no card) and Node.js.
+```powershell
+cd worker
 ```
-
-Run a single unit test (examples)
-```sh
-python -m unittest tests.test_checkpoint.CheckpointTests.test_checkpoint_stops_snapshots_and_restarts -v
-python -m unittest tests.test_snapshots.SnapshotTests.test_create_and_verify_snapshot -v
+```powershell
+npx wrangler login
 ```
+```powershell
+npx wrangler deploy
+```
+```powershell
+npx wrangler secret put SHARED_SECRET
+```
+For the secret, make up a long random string, for example the output of `[guid]::NewGuid()`. `deploy` prints the URL, like `https://mcsync-lock.<you>.workers.dev`. Share the URL and the secret with the group.
 
-## What the local server directory should have
+### 6. Config
+1. Copy `mcsync.example.json` to `mcsync.json` and fill it in. `mcsync.json` is git-ignored because it holds the secret.
 
-- mods
-- world data
-- run.bat
-- eula.txt
-- ops.json
-- server.properties
-- user_jvm_args.txt
+| Key | Meaning |
+|---|---|
+| `name` | Your name. **Must be different for each player.** |
+| `priority` | 0 for A, 1 for B, 2 for C… Lower takes over first. |
+| `can_host` | `false` on a PC too weak to host. That player needs no git, rclone or Java. |
+| `server_dir` | The server folder. mcsync **owns** this folder: git and rclone keep it matching the shared copy. |
+| `server_command` | How the server starts, run inside `server_dir`. For Forge or NeoForge use `"run.bat"`; otherwise something like `"java -Xmx6G -jar server.jar nogui"`. |
+| `server_port` | The port the real server listens on (default 25566). mcsync writes it into `server.properties`. |
+| `listen_port` | The forwarder port on your own PC (default 25565, so Minecraft only needs `localhost`). |
+| `pack_repo`, `pack_branch` | The GitHub repo URL and branch for the pack. |
+| `pack_object_format` | `"sha1"` (normal) or `"sha256"`. Must match how the GitHub repo was created, or the first push fails with a "hash algorithm" error. Clones pick it up automatically. |
+| `rclone_remote` | For example `b2:ourmc-world/world`. |
+| `world_paths` | What goes to B2 instead of git. Add any mod data that lives outside `world/` and changes while playing, for example `"journeymap"` or `"dynmap"`. |
+| `exclude` | rclone patterns inside `world_paths` to skip, for example `["world/dynmap/**"]`. |
 
-## Open issues / TODO
+2. Everyone who can host needs the right **Java** version installed.
 
-(We'll move to GitHub issues only if it's REALLY needed)
+### 7. Upload the pack and the world
+Put the complete server folder (server jar or `run.bat`, `libraries`, `mods`, `config`, `world`, …) in `server_dir`, then run:
+```powershell
+python mcsync.py seed
+```
+This:
+1. Turns `server_dir` into a git repo, writes a `.gitignore` that keeps `world_paths` and logs out of it, and pushes the pack to GitHub.
+2. Uploads the world files to B2.
 
-- [x] Snapshots aren't getting created\
-	_They get created through scripts/test_checkpoint.py_
-- [x] Checkpoint unit tests don't call the actual snapshot creation functions. They only mock them (even though the actual function is imported)\
-	_It doesn't get called because there's a @patch on the unit test for that function._
-- [ ] Snapshots don't get created during cli start at regular intervals
-- [ ] There is no manual snapshot creation command in the cli
-- [ ] Creating a snapshot invokes a stop server command
-- [ ] `run.bat` ends the java server but not the batch process on graceful shutdown\
-  _This works sometimes, but now it isn't working after `cli server start`. (Press ctrl+pause/break in this case to exit)_
+If any pack file is over 100 MB, it stops and lists them before pushing.
+
+### 8. Invite everyone else
+See *Inviting a friend* above. Each friend gets the world from B2 the first time they host. Worlds are usually a few hundred MB, so they fit inside B2's 1 GB/day free download.
+
+## Every day
+Double-click **MCSync** on your desktop (or `play.bat`). It updates mcsync itself and the modpack, then joins whoever is hosting or hosts for you.
+1. In Minecraft, add one server with address **`localhost`** and leave it there.
+2. When you're done hosting, type **`stop`** in the mcsync window and wait for "Released the host lock". **Don't just close the window:** Windows kills it before the upload can finish. If that does happen, the next time you start mcsync it uploads your changes first.
+3. While hosting, anything else you type goes to the server console (`say hi`, `op Steve`, …).
+4. When the host changes, you'll be disconnected. Wait for the new host to start (download plus modded startup, usually 1–2 minutes), then click the same server again. A client-side auto-reconnect mod can do that click for you.
+
+## Changing mods or configs
+Make the change in your `server_dir` (add or remove jars in `mods/`, edit `config/`), then run:
+```powershell
+python mcsync.py publish-pack -m "added Create 6.0"
+```
+Everyone else gets it the next time they start mcsync. The next host runs the new pack; a running server keeps its pack until it stops. Remember that players also need matching **client** mods. mcsync shows a note when the host's pack version differs from yours.
+
+When mcsync updates your pack, any unpublished edits you made to pack files are reset to the published version and saved to `pack-local-changes-<date>.patch` next to `mcsync.py`. Many mods rewrite their config files on startup, so these patches are often harmless noise and can be deleted.
+
+## Other commands
+```powershell
+python mcsync.py status
+```
+```powershell
+python mcsync.py force-release
+```
+```powershell
+.\setup.bat
+```
+- `status` shows who is hosting, the world revision, and your pack version against the latest on GitHub.
+- `setup.bat` re-checks everything (Tailscale, lock, Java, rclone, modpack, firewall) and fixes what it can.
+- `force-release` clears a stuck lock. Only use it if nobody is really hosting. A stale lock also clears itself after 90 s.
+
+## What can go wrong
+- **The host's PC crashes:** you lose at most `backup_minutes` of play.
+- **The host loses internet for more than about 75 s:** someone else may take over. The old host then shuts down its server and does **not** overwrite the shared world. Its copy is saved to `<rclone_remote>-orphans/<name>-<date>` so nothing is lost.
+- **Two people with the same `name`:** don't do this. Same-named players count as the same host.
+- **A mod keeps data outside `world/`** (some map and claim mods do): add that folder to `world_paths`, otherwise each host would have their own copy.
