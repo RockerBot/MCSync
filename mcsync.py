@@ -50,6 +50,9 @@ DEFAULTS = {
     "pack_branch": "main",
     "pack_object_format": "sha1",   # must match the GitHub repo: "sha1" or "sha256"
     "git_path": "git",
+    # Optional GitHub token (fine-grained, Contents read/write on the pack repo only).
+    # When set, every player uses it, so nobody needs their own GitHub account.
+    "pack_token": "",
     "rclone_path": "rclone",
     "rclone_args": [],
     # Everything the running server changes. These go to B2; everything else goes to git.
@@ -302,6 +305,19 @@ def git(cfg: Config, *args: str, capture: bool = False, check: bool = True,
     if not interactive:
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
         kwargs["stdin"] = subprocess.DEVNULL
+    if cfg.pack_token:
+        # Send the token as a header for the pack repo only. It goes through the environment,
+        # so it never lands in .git/config, in the remote URL or on the command line.
+        import base64
+        auth = base64.b64encode(f"x-access-token:{cfg.pack_token}".encode()).decode()
+        env = dict(env or os.environ)
+        n = int(env.get("GIT_CONFIG_COUNT", "0") or 0)
+        for key, value in ((f"http.{cfg.pack_repo}.extraHeader", f"Authorization: Basic {auth}"),
+                           ("credential.helper", "")):
+            env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"] = key, value
+            n += 1
+        env["GIT_CONFIG_COUNT"] = str(n)
+        env["GIT_TERMINAL_PROMPT"] = "0"
     try:
         result = subprocess.run([cfg.git_path, *args], cwd=cwd or cfg.server_dir, env=env,
                                 capture_output=capture, text=True, **kwargs)
@@ -935,7 +951,7 @@ def cmd_force_release(cfg: Config) -> int:
 INVITE_PREFIX = "mcsync1."
 # Settings every player shares. They travel inside the invite code.
 SHARED_KEYS = ["lock_url", "secret", "server_dir", "server_command", "server_port", "listen_port",
-               "pack_repo", "pack_branch", "pack_object_format", "rclone_remote", "world_paths",
+               "pack_repo", "pack_branch", "pack_object_format", "pack_token", "rclone_remote", "world_paths",
                "exclude", "backup_minutes"]
 WINGET_IDS = {
     "git": "Git.Git",
@@ -1218,7 +1234,7 @@ def setup_tailscale(rep: SetupReport) -> None:
 
     if not ip():
         print("  Tailscale needs you to sign in. Open the link it shows below (or click the")
-        print("  Tailscale tray icon) and sign in with the account the group owner invited.")
+        print("  Tailscale tray icon) and sign in with your group's Tailscale account.")
         subprocess.call([exe, "up"])
     address = ip()
     if address:
@@ -1258,13 +1274,18 @@ def setup_pack(cfg: Config, rep: SetupReport) -> None:
         return
     cfg.git_path = exe
     if not is_pack_repo(cfg):
-        print("  Checking access to the modpack on GitHub. If a GitHub sign-in window opens,")
-        print("  sign in with your own GitHub account.")
+        if not cfg.pack_token:
+            print("  Checking access to the modpack on GitHub. If a GitHub sign-in window opens,")
+            print("  sign in with your own GitHub account.")
         probe = git(cfg, "ls-remote", "--heads", cfg.pack_repo, check=False, capture=True, cwd=cfg.base_dir)
         if probe.returncode != 0:
-            rep.fail("No access to the modpack repo on GitHub",
-                     "ask the group owner to add your GitHub account as a collaborator, "
-                     "accept the invite email, then run setup again")
+            if cfg.pack_token:
+                rep.fail("The group's GitHub token was refused (expired or revoked?)",
+                         "ask the group owner for a fresh invite code")
+            else:
+                rep.fail("No access to the modpack repo on GitHub",
+                         "ask the group owner to add your GitHub account as a collaborator, "
+                         "accept the invite email, then run setup again")
             return
     try:
         version = update_pack(cfg)

@@ -14,6 +14,7 @@
   "pack_repo": "https://github.com/YOUR-NAME/our-modpack.git",
   "pack_branch": "main",
   "pack_object_format": "sha1",
+  "pack_token": "",
 
   "rclone_remote": "b2:your-bucket-name/world",
   "world_paths": ["world", "server.properties", "ops.json", "whitelist.json",

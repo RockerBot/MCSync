@@ -30,9 +30,9 @@ Everything is free and needs no credit card:
   - If someone did, it moves the old files aside to `server-backup-<date>` instead of deleting them.
 
 ## Joining a group (friends start here)
-You need a Windows PC, your own GitHub account and Tailscale account (both free), and an **invite code** from the group owner.
+You need a Windows PC and an **invite code** from the group owner.
 
-1. Accept the invites the owner sends you: Tailscale (by email) and the GitHub modpack repo (by email, or at github.com/notifications).
+1. Ask the owner which Tailscale account to sign in with (your group's shared one, or your own after accepting their invite). If the group has no shared GitHub token, also accept the GitHub invite for the modpack repo.
 2. Get this folder:
    ```powershell
    git clone https://github.com/RockerBot/MCSync.git
@@ -45,13 +45,23 @@ Setup installs and checks everything you need: Python, Tailscale, and, if your P
 Then double-click **MCSync** on your desktop (or `play.bat`) and join the server **`localhost`** in Minecraft. Your Minecraft needs the same mods as the server.
 
 ## Inviting a friend (the owner)
-1. Invite them to your tailnet (Tailscale admin console → *Users → Invite users*) and add their GitHub account as a collaborator on the modpack repo.
+1. Give them access:
+   - **Tailscale:** tell them the group's shared Tailscale login, or invite their own account (admin console → *Users → Invite users*).
+   - **GitHub:** nothing to do if you've set a `pack_token` (see below). Otherwise add their GitHub account as a collaborator on the modpack repo.
 2. Make their invite code:
    ```powershell
    python mcsync.py invite B
    ```
    This saves `invite-B.txt` and copies the code to your clipboard. Their hosting order is the next free one; pass `--priority N` to choose it.
-3. Send the code **privately**. It holds the lock secret and the B2 key. Anyone who has it can change your world.
+3. Send the code **privately**. It holds the lock secret, the B2 key and the GitHub token. Anyone who has it can change your world and your modpack.
+
+### A shared GitHub token (so friends need no GitHub account)
+Log in to GitHub as the account that owns the modpack repo, then go to *Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token*:
+- **Repository access:** *Only select repositories*, and pick the modpack repo only.
+- **Permissions:** *Contents: Read and write*. Leave everything else at *No access*.
+- **Expiration:** choose the longest it allows. When it expires, generate a new one and send everyone a fresh invite.
+
+Put it in your `mcsync.json` as `"pack_token": "github_pat_..."`. Every invite you make after that includes it. mcsync then uses it for all pack downloads and `publish-pack` pushes, and never stores it in git's own settings.
 
 ## Setting up a new group (the owner, once)
 You only do this once. Friends who join use the invite code instead.
@@ -117,6 +127,7 @@ For the secret, make up a long random string, for example the output of `[guid]:
 | `server_port` | The port the real server listens on (default 25566). mcsync writes it into `server.properties`. |
 | `listen_port` | The forwarder port on your own PC (default 25565, so Minecraft only needs `localhost`). |
 | `pack_repo`, `pack_branch` | The GitHub repo URL and branch for the pack. |
+| `pack_token` | Optional. A fine-grained GitHub token for the pack repo that everyone shares, so nobody needs their own GitHub access. See *A shared GitHub token*. |
 | `pack_object_format` | `"sha1"` (normal) or `"sha256"`. Must match how the GitHub repo was created, or the first push fails with a "hash algorithm" error. Clones pick it up automatically. |
 | `rclone_remote` | For example `b2:ourmc-world/world`. |
 | `world_paths` | What goes to B2 instead of git. Add any mod data that lives outside `world/` and changes while playing, for example `"journeymap"` or `"dynmap"`. |
