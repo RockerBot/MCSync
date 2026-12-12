@@ -1339,24 +1339,43 @@ def setup_pack(cfg: Config, rep: SetupReport) -> None:
 def setup_firewall(cfg: Config, rep: SetupReport) -> None:
     if os.name != "nt":
         return
-    have = subprocess.run(["powershell", "-NoProfile", "-Command",
-                           f"if (Get-NetFirewallRule -DisplayName '{FIREWALL_RULE}' -ErrorAction SilentlyContinue) {{ 'yes' }}"],
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
-    if have != "yes":
+    import base64
+    import tempfile
+
+    def rule_exists() -> bool:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              f"if (Get-NetFirewallRule -DisplayName '{FIREWALL_RULE}' -ErrorAction SilentlyContinue) {{ 'yes' }}"],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return out.stdout.strip() == "yes"
+
+    manual = (f'New-NetFirewallRule -DisplayName "{FIREWALL_RULE}" -Direction Inbound -Protocol TCP '
+              f'-LocalPort {cfg.server_port} -Action Allow')
+    error = ""
+    if not rule_exists():
         print(f"  Opening port {cfg.server_port} in the Windows firewall so friends can reach your server.")
-        print("  Windows will ask for permission.")
-        inner = (f"New-NetFirewallRule -DisplayName '{FIREWALL_RULE}' -Direction Inbound -Protocol TCP "
-                 f"-LocalPort {cfg.server_port} -Action Allow")
-        subprocess.call(["powershell", "-NoProfile", "-Command",
-                         f"Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command',\"{inner}\""],
-                        stdin=subprocess.DEVNULL)
-        have = subprocess.run(["powershell", "-NoProfile", "-Command",
-                               f"if (Get-NetFirewallRule -DisplayName '{FIREWALL_RULE}' -ErrorAction SilentlyContinue) {{ 'yes' }}"],
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
-    if have == "yes":
+        print("  Windows will ask for permission: click Yes (the prompt may be blinking in the taskbar).")
+        log_path = os.path.join(tempfile.gettempdir(), "mcsync-firewall.txt")
+        if os.path.exists(log_path):
+            os.remove(log_path)
+        # The elevated window can't print to ours, so it writes any error to a file.
+        inner = (f"try {{ {manual} -ErrorAction Stop | Out-Null }} "
+                 f"catch {{ $_.Exception.Message | Out-File -Encoding utf8 '{log_path}' }}")
+        encoded = base64.b64encode(inner.encode("utf-16-le")).decode("ascii")
+        outer = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                f"Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden "
+                                f"-ArgumentList '-NoProfile','-EncodedCommand','{encoded}'"],
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if os.path.exists(log_path):
+            with open(log_path, encoding="utf-8-sig", errors="replace") as f:
+                error = f.read().strip()
+        elif outer.returncode != 0:
+            error = (outer.stderr.strip().splitlines() or ["the permission prompt was declined"])[0]
+    if rule_exists():
         rep.ok(f"Firewall allows the server port ({cfg.server_port})")
     else:
-        rep.fail("The firewall rule was not created", "run setup again and click Yes when Windows asks")
+        rep.fail("The firewall rule was not created" + (f" (Windows said: {error})" if error else ""),
+                 "run setup again and click Yes when Windows asks. Or open PowerShell with "
+                 "'Run as administrator' and paste:\n          " + manual)
 
 
 def setup_shortcut(base_dir: str) -> None:
