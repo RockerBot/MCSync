@@ -557,6 +557,75 @@ class Forwarder:
 
 # --------------------------------------------------------------------------- server process
 
+_KILL_JOB = None   # Windows job object: every process in it dies when mcsync exits
+_RUNNING_SERVER: "Server | None" = None
+
+
+def _windows_kill_job():
+    """A job object with KILL_ON_JOB_CLOSE. Windows closes our handle when mcsync ends in any way
+    (closed window, Task Manager, crash), and then kills the server with it, so it can't run on
+    without anyone holding the lock."""
+    global _KILL_JOB
+    if _KILL_JOB is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_ulonglong) for n in
+                        ("ReadOps", "WriteOps", "OtherOps", "ReadBytes", "WriteBytes", "OtherBytes")]
+
+        class BasicLimits(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class ExtendedLimits(ctypes.Structure):
+            _fields_ = [("Basic", BasicLimits), ("Io", IoCounters), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        job = kernel32.CreateJobObjectW(None, None)
+        info = ExtendedLimits()
+        info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not job or not kernel32.SetInformationJobObject(
+                job, 9, ctypes.byref(info), ctypes.sizeof(info)):  # 9 = ExtendedLimitInformation
+            return None
+        _KILL_JOB = (kernel32, job)
+    return _KILL_JOB
+
+
+def _on_console_close(event: int) -> bool:
+    """Window closed / logoff / shutdown: Windows gives us about 5 s. Save the world to disk;
+    the next start notices the un-uploaded changes and uploads them first."""
+    if event in (2, 5, 6) and _RUNNING_SERVER is not None and _RUNNING_SERVER.alive():
+        log("Window is closing: saving the world. Start mcsync again soon to upload it.")
+        _RUNNING_SERVER.send("stop")
+        try:
+            _RUNNING_SERVER.proc.wait(4)
+        except subprocess.TimeoutExpired:
+            pass
+    return False
+
+
+_CONSOLE_HANDLER = None
+
+
+def watch_console_close() -> None:
+    global _CONSOLE_HANDLER
+    if os.name != "nt" or _CONSOLE_HANDLER is not None:
+        return
+    import ctypes
+    from ctypes import wintypes
+    _CONSOLE_HANDLER = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)(_on_console_close)
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(_CONSOLE_HANDLER, True)
+
+
 class Server:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -575,6 +644,15 @@ class Server:
             kwargs["start_new_session"] = True
         cmd = self.cfg.server_command
         self.proc = subprocess.Popen(cmd, shell=isinstance(cmd, str), **kwargs)
+        if os.name == "nt":
+            job = _windows_kill_job()
+            # Child processes (java under cmd.exe) join the job too.
+            if not job or not job[0].AssignProcessToJobObject(job[1], int(self.proc._handle)):
+                log("WARNING: could not tie the server to this window. "
+                    "If you close the window, end java.exe in Task Manager.")
+        global _RUNNING_SERVER
+        _RUNNING_SERVER = self
+        watch_console_close()
         threading.Thread(target=self._read_output, daemon=True).start()
 
     def _read_output(self) -> None:
