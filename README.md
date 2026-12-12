@@ -52,7 +52,20 @@ Then double-click **MCSync** on your desktop (or `play.bat`) and join the server
    ```powershell
    python mcsync.py invite B
    ```
-   This saves `invite-B.txt` and copies the code to your clipboard. Their hosting order is the next free one; pass `--priority N` to choose it.
+   This saves `invite-B.txt` and copies the code to your clipboard, and adds B to the end of the hosting order. The name must be unique in the group.
+
+### Hosting order
+When the host stops, the player who is first in the order takes over first. Everyone shares one order, kept by the lock service, so you change it from any PC without touching anyone's files:
+```powershell
+python mcsync.py order A C B
+```
+```powershell
+python mcsync.py order
+```
+- The first command sets the order; running mcsync windows pick it up within 15 s. The second shows it.
+- Players not on the list come after everyone on it.
+- A new PC keeps its place as long as it uses the same name: make the invite with that name.
+- The order only matters when a host leaves. Whoever starts mcsync while nobody is hosting becomes the host.
 3. Send the code **privately**. It holds the lock secret, the B2 key and the GitHub token. Anyone who has it can change your world and your modpack.
 
 ### A shared GitHub token (so friends need no GitHub account)
@@ -120,7 +133,7 @@ For the secret, make up a long random string, for example the output of `[guid]:
 | Key | Meaning |
 |---|---|
 | `name` | Your name. **Must be different for each player.** |
-| `priority` | 0 for A, 1 for B, 2 for C… Lower takes over first. |
+| `priority` | Only used if no shared order is set with `python mcsync.py order`. 0 takes over first, then 1, 2… |
 | `can_host` | `false` on a PC too weak to host. That player needs no git, rclone or Java. |
 | `server_dir` | The server folder. mcsync **owns** this folder: git and rclone keep it matching the shared copy. |
 | `server_command` | How the server starts, run inside `server_dir`. For Forge or NeoForge use `"run.bat"`; otherwise something like `"java -Xmx6G -jar server.jar nogui"`. |

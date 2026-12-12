@@ -3,6 +3,7 @@
 // One Durable Object holds:
 //   lock - who is hosting, their Tailscale IP/port, and when their lease runs out
 //   rev  - a counter bumped every time the host finishes uploading the world
+//   order - the hosting order (player names, first takes over first)
 //
 // A host must renew its lease every ~20 s. If it stops (crash, network loss),
 // the lease runs out after LEASE_MS and someone else can take over.
@@ -34,6 +35,7 @@ export class HostLock extends DurableObject {
     let lock = (await storage.get("lock")) ?? null;
     if (lock && lock.expires <= now) lock = null; // lease ran out
     const rev = (await storage.get("rev")) ?? 0;
+    const order = (await storage.get("order")) ?? [];
 
     const body =
       request.method === "POST" ? await request.json().catch(() => ({})) : {};
@@ -41,7 +43,19 @@ export class HostLock extends DurableObject {
 
     switch (path) {
       case "/state":
-        return json({ lock: publicLock(lock), rev, now });
+        return json({ lock: publicLock(lock), rev, order, now });
+
+      case "/order": {
+        const names = body.order;
+        if (!Array.isArray(names) || names.some((n) => typeof n !== "string" || !n)) {
+          return json({ error: "order must be a list of names" }, 400);
+        }
+        if (new Set(names).size !== names.length) {
+          return json({ error: "a name appears twice" }, 400);
+        }
+        await storage.put("order", names);
+        return json({ ok: true, order: names });
+      }
 
       case "/acquire": {
         if (!body.name) return json({ error: "name required" }, 400);

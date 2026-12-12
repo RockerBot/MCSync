@@ -8,6 +8,7 @@ mcsync - take turns hosting one Minecraft server among friends.
     python mcsync.py publish-pack -m "added Create"   push mod/config changes to GitHub
     python mcsync.py force-release     clear a stuck lock (only if you are sure nobody is hosting)
     python mcsync.py invite B          make an invite code for a friend called B
+    python mcsync.py order A C B       set who takes over first when the host leaves (shared by everyone)
     python mcsync.py setup [code]      new player: install/check everything (setup.bat runs this)
 
 In Minecraft, always connect to "localhost" (or localhost:<listen_port>).
@@ -181,6 +182,10 @@ class LockClient:
 
     def release(self, token) -> None:
         self._call("/release", {"token": token})
+
+    def set_order(self, names: list[str]) -> list[str]:
+        code, data = self._call("/order", {"order": names})
+        return data["order"]
 
     def force_release(self) -> None:
         self._call("/force-release", {})
@@ -852,8 +857,9 @@ def cmd_play(cfg: Config) -> int:
             continue
 
         # The host went away. Let higher-priority players try first.
-        if lock is None and not first_look and cfg.priority > 0:
-            delay = cfg.priority * FAILOVER_STEP_S
+        place = hosting_order(cfg, data)
+        if lock is None and not first_look and place > 0:
+            delay = place * FAILOVER_STEP_S
             log(f"The host is gone. Waiting {delay}s so higher-priority players can take over first...")
             if wait_or_quit(delay, quit_evt, inputs):
                 break
@@ -877,6 +883,32 @@ def cmd_play(cfg: Config) -> int:
     return 0
 
 
+def hosting_order(cfg: Config, data: dict) -> int:
+    """Your place in the hosting order: from the lock service if it has one, else your config."""
+    order = data.get("order") or []
+    if not order:
+        return cfg.priority
+    return order.index(cfg.name) if cfg.name in order else len(order)
+
+
+def cmd_order(cfg: Config, names: list[str]) -> int:
+    lc = LockClient(cfg)
+    if names:
+        order = lc.set_order(names)
+        print("Hosting order saved. Running mcsync windows pick it up within 15 seconds:")
+    else:
+        order = lc.state().get("order") or []
+        if not order:
+            print("No shared hosting order yet: each PC uses the \"priority\" in its own mcsync.json.")
+            print("Set one with: python mcsync.py order A B C")
+            return 0
+        print("Hosting order (first takes over first):")
+    for i, name in enumerate(order, 1):
+        print(f"  {i}. {name}{'  (you)' if name == cfg.name else ''}")
+    print("Anyone not on the list comes after these.")
+    return 0
+
+
 def cmd_status(cfg: Config) -> int:
     data = LockClient(cfg).state()
     st = LocalState(cfg.local_state_path)
@@ -889,6 +921,8 @@ def cmd_status(cfg: Config) -> int:
             print(f"Host's pack: {lock['modpack']}")
     else:
         print("Host:        nobody")
+    if data.get("order"):
+        print(f"Order:       {' > '.join(data['order'])}")
     print(f"World rev:   {data['rev']} (your copy: {st.rev}{', has un-uploaded changes' if st.dirty else ''})")
     if is_pack_repo(cfg):
         git(cfg, "fetch", "--quiet", "origin", cfg.pack_branch, capture=True, check=False)
@@ -1023,8 +1057,16 @@ def cmd_invite(cfg: Config, name: str, priority: int | None) -> int:
     copied = False
     if os.name == "nt":
         copied = subprocess.run(["clip"], input=code, text=True).returncode == 0
-    print(f"Invite for {name} (hosting order {priority}) saved to {path}"
+    print(f"Invite for {name} saved to {path}"
           + (" and copied to your clipboard." if copied else "."))
+    try:
+        lc = LockClient(cfg)
+        order = lc.state().get("order") or []
+        if order and name not in order:
+            order = lc.set_order(order + [name])
+            print(f"Added {name} to the end of the hosting order: {' > '.join(order)}")
+    except LockError as e:
+        print(f"(Could not update the hosting order: {e})")
     print("It contains the lock secret and the B2 key: send it privately (a direct message), "
           "never in a public place.")
     print(f"{name} then clones the MCSync repo, runs setup.bat and pastes the code.")
@@ -1154,7 +1196,7 @@ def setup_config(path: str, code: str | None) -> dict | None:
             existing = json.load(f)
         if not code:
             print(f"Using your existing settings ({os.path.basename(path)}): "
-                  f"you are {existing.get('name')}, hosting order {existing.get('priority', 0)}.")
+                  f"you are {existing.get('name')}.")
             print("(To start over with a new invite code: python mcsync.py setup <code>)")
             return None
     while not code:
@@ -1169,7 +1211,7 @@ def setup_config(path: str, code: str | None) -> dict | None:
             code = input("Paste the invite code again: ").strip()
 
     name = ask("Your player name for mcsync (must differ from everyone else's)", invite["name"])
-    priority = int(ask("Your hosting order (0 takes over first, then 1, 2...)", str(invite["priority"])))
+    priority = invite["priority"]  # only used if the group has no shared order (python mcsync.py order)
     gb = ram_gb()
     print(f"\nHosting runs the whole modded server on your PC (needs about 8 GB of RAM; this PC has {gb:.0f} GB).")
     can_host = ask_yes("Should this PC be able to host?", default=gb >= 12)
@@ -1357,8 +1399,9 @@ def cmd_setup(path: str, code: str | None) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Take turns hosting a Minecraft server.")
     parser.add_argument("command", nargs="?", default="play",
-                        choices=["play", "status", "seed", "publish-pack", "force-release", "invite", "setup"])
-    parser.add_argument("arg", nargs="?", help="with invite: the friend's name; with setup: an invite code")
+                        choices=["play", "status", "seed", "publish-pack", "force-release", "invite", "setup", "order"])
+    parser.add_argument("arg", nargs="*", help="with invite: the friend's name; with setup: an invite code; "
+                                               "with order: player names, first takes over first")
     parser.add_argument("--config", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcsync.json"))
     parser.add_argument("--force", action="store_true", help="with seed: overwrite an existing world")
     parser.add_argument("-m", "--message", default="Update modpack", help="with publish-pack: what changed")
@@ -1366,15 +1409,20 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "setup":
         try:
-            return cmd_setup(args.config, args.arg)
+            return cmd_setup(args.config, args.arg[0] if args.arg else None)
         except (KeyboardInterrupt, EOFError):
             print("\nSetup cancelled.")
             return 1
     cfg = Config(args.config)
     if args.command == "invite":
-        if not args.arg:
+        if len(args.arg) != 1:
             sys.exit("Usage: python mcsync.py invite <friend's name> [--priority N]")
-        return cmd_invite(cfg, args.arg, args.priority)
+        return cmd_invite(cfg, args.arg[0], args.priority)
+    if args.command == "order":
+        try:
+            return cmd_order(cfg, args.arg)
+        except LockError as e:
+            sys.exit(str(e))
     try:
         if args.command == "status":
             return cmd_status(cfg)
