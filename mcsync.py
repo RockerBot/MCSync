@@ -11,7 +11,8 @@ mcsync - take turns hosting one Minecraft server among friends.
     python mcsync.py order A C B       set who takes over first when the host leaves (shared by everyone)
     python mcsync.py setup [code]      new player: install/check everything (setup.bat runs this)
 
-In Minecraft, always connect to "localhost" (or localhost:<listen_port>).
+In Minecraft, always connect to "flexbois" (server_name; setup adds it to this PC's hosts file).
+"localhost" is the same thing and always works. Add :<listen_port> if it isn't 25565.
 A small forwarder in this script passes the connection on to whoever is hosting.
 
 The server folder is split in two:
@@ -61,6 +62,8 @@ DEFAULTS = {
                     "banned-players.json", "banned-ips.json", "usercache.json"],
     "exclude": [],
     "tailscale_ip": "",
+    # A nicer name for "localhost" to type in Minecraft. Setup adds it to the hosts file. "" = off.
+    "server_name": "flexbois",
     "backup_minutes": 10,
 }
 REQUIRED = ["name", "lock_url", "secret", "server_dir", "server_command", "pack_repo", "rclone_remote"]
@@ -473,8 +476,28 @@ def start_stdin_reader() -> "queue.Queue[str]":
     return q
 
 
+def hosts_path() -> str:
+    if os.name == "nt":
+        return os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "drivers", "etc", "hosts")
+    return "/etc/hosts"
+
+
+def hosts_lookup(name: str) -> str:
+    """The address the hosts file gives for a name, or ""."""
+    try:
+        with open(hosts_path(), encoding="utf-8-sig", errors="replace") as f:
+            for line in f:
+                fields = line.split("#", 1)[0].split()
+                if name.lower() in (n.lower() for n in fields[1:]):
+                    return fields[0]
+    except OSError:
+        pass
+    return ""
+
+
 def connect_hint(cfg: Config) -> str:
-    return "localhost" if cfg.listen_port == 25565 else f"localhost:{cfg.listen_port}"
+    name = cfg.server_name if cfg.server_name and hosts_lookup(cfg.server_name) == "127.0.0.1" else "localhost"
+    return name if cfg.listen_port == 25565 else f"{name}:{cfg.listen_port}"
 
 
 # --------------------------------------------------------------------------- forwarder
@@ -1063,7 +1086,7 @@ def cmd_force_release(cfg: Config) -> int:
 INVITE_PREFIX = "mcsync1."
 # Settings every player shares. They travel inside the invite code.
 SHARED_KEYS = ["lock_url", "secret", "server_dir", "server_command", "server_port", "listen_port",
-               "pack_repo", "pack_branch", "pack_object_format", "pack_token", "rclone_remote", "world_paths",
+               "pack_repo", "pack_branch", "pack_object_format", "pack_token", "server_name", "rclone_remote", "world_paths",
                "exclude", "backup_minutes"]
 WINGET_IDS = {
     "git": "Git.Git",
@@ -1414,11 +1437,61 @@ def setup_pack(cfg: Config, rep: SetupReport) -> None:
         rep.fail(f"Could not download the modpack: {e}", "fix the problem above and run setup again")
 
 
+def run_as_admin(command: str) -> str:
+    """Run a PowerShell command behind a Windows permission prompt. Returns the error text, or ""."""
+    import base64
+    import tempfile
+    print("  Windows will ask for permission: click Yes (the prompt may be blinking in the taskbar).")
+    log_path = os.path.join(tempfile.gettempdir(), "mcsync-admin-error.txt")
+    if os.path.exists(log_path):
+        os.remove(log_path)
+    # The elevated window can't print to ours, so it writes any error to a file.
+    quoted_log = log_path.replace("'", "''")
+    inner = (f"$ErrorActionPreference = 'Stop'; try {{ {command} | Out-Null }} "
+             f"catch {{ $_.Exception.Message | Out-File -Encoding utf8 '{quoted_log}' }}")
+    encoded = base64.b64encode(inner.encode("utf-16-le")).decode("ascii")
+    outer = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            f"Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden "
+                            f"-ArgumentList '-NoProfile','-EncodedCommand','{encoded}'"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if os.path.exists(log_path):
+        with open(log_path, encoding="utf-8-sig", errors="replace") as f:
+            return f.read().strip()
+    if outer.returncode != 0:
+        return (outer.stderr.strip().splitlines() or ["the permission prompt was declined"])[0]
+    return ""
+
+
+def setup_server_name(cfg: Config, rep: SetupReport) -> None:
+    """Point server_name at this PC's forwarder, so Minecraft can use it instead of localhost."""
+    import re
+    name = cfg.server_name
+    if os.name != "nt" or not name:
+        return
+    if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?", name):
+        rep.fail(f"server_name '{name}' is not a valid name", "use only letters, digits, dots and dashes")
+        return
+    current = hosts_lookup(name)
+    if current and current != "127.0.0.1":
+        rep.fail(f"'{name}' already points to {current} in {hosts_path()}",
+                 "remove that line, or join 'localhost' instead")
+        return
+    error = ""
+    manual = f'Add-Content -Encoding ascii -Path "{hosts_path()}" -Value "`r`n127.0.0.1 {name} # added by mcsync"'
+    if not current:
+        print(f"  Adding the name '{name}' to this PC, so you can type it in Minecraft.")
+        error = run_as_admin(manual)
+    if hosts_lookup(name) == "127.0.0.1":
+        rep.ok(f"Server name '{name}' works on this PC")
+    else:
+        rep.fail(f"The name '{name}' was not added" + (f" (Windows said: {error})" if error else ""),
+                 "join 'localhost' instead (same thing), or run setup again and click Yes. Or open "
+                 "PowerShell with 'Run as administrator' and paste:\n          " + manual)
+
+
 def setup_firewall(cfg: Config, rep: SetupReport) -> None:
     if os.name != "nt":
         return
-    import base64
-    import tempfile
 
     def rule_exists() -> bool:
         out = subprocess.run(["powershell", "-NoProfile", "-Command",
@@ -1431,23 +1504,7 @@ def setup_firewall(cfg: Config, rep: SetupReport) -> None:
     error = ""
     if not rule_exists():
         print(f"  Opening port {cfg.server_port} in the Windows firewall so friends can reach your server.")
-        print("  Windows will ask for permission: click Yes (the prompt may be blinking in the taskbar).")
-        log_path = os.path.join(tempfile.gettempdir(), "mcsync-firewall.txt")
-        if os.path.exists(log_path):
-            os.remove(log_path)
-        # The elevated window can't print to ours, so it writes any error to a file.
-        inner = (f"try {{ {manual} -ErrorAction Stop | Out-Null }} "
-                 f"catch {{ $_.Exception.Message | Out-File -Encoding utf8 '{log_path}' }}")
-        encoded = base64.b64encode(inner.encode("utf-16-le")).decode("ascii")
-        outer = subprocess.run(["powershell", "-NoProfile", "-Command",
-                                f"Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden "
-                                f"-ArgumentList '-NoProfile','-EncodedCommand','{encoded}'"],
-                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        if os.path.exists(log_path):
-            with open(log_path, encoding="utf-8-sig", errors="replace") as f:
-                error = f.read().strip()
-        elif outer.returncode != 0:
-            error = (outer.stderr.strip().splitlines() or ["the permission prompt was declined"])[0]
+        error = run_as_admin(manual)
     if rule_exists():
         rep.ok(f"Firewall allows the server port ({cfg.server_port})")
     else:
@@ -1476,6 +1533,7 @@ def cmd_setup(path: str, code: str | None) -> int:
     refresh_path()
     setup_tailscale(rep)
     setup_lock(cfg, rep)
+    setup_server_name(cfg, rep)
     if cfg.can_host:
         setup_java(rep)
         setup_rclone(cfg, invite, rep)
@@ -1488,7 +1546,7 @@ def cmd_setup(path: str, code: str | None) -> int:
               "Run setup.bat again afterwards.")
         return 1
     print("All set! To play: double-click MCSync on your desktop (or play.bat here),")
-    print("then in Minecraft join the server 'localhost'.")
+    print(f"then in Minecraft join the server '{connect_hint(cfg)}'. Keep the MCSync window open while you play.")
     print("Your Minecraft itself needs the same mods as the server.")
     return 0
 

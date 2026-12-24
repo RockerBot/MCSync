@@ -1,6 +1,6 @@
 # mcsync: take turns hosting one Minecraft server
 
-One of you hosts at a time. Everyone always connects Minecraft to **`localhost`**, and mcsync forwards the connection to whoever is hosting. When the host stops, the next player in priority order takes over with the latest world. Players get kicked once and rejoin with the same server entry.
+One of you hosts at a time. Everyone always connects Minecraft to **`flexbois`** (a name for your own PC, the same as `localhost`), and mcsync forwards the connection to whoever is hosting. When the host stops, the next player in priority order takes over with the latest world. Players get kicked once and rejoin with the same server entry.
 
 The server folder is stored in two places:
 
@@ -42,7 +42,7 @@ You need a Windows PC and an **invite code** from the group owner.
 
 Setup installs and checks everything you need: Python, Tailscale, and, if your PC will host, Java 21, rclone, Git, the modpack (about 600 MB) and a firewall rule. Windows may ask for permission a few times; click **Yes**. If something still needs fixing, it tells you what; fix it and run `setup.bat` again.
 
-Then double-click **MCSync** on your desktop (or `play.bat`) and join the server **`localhost`** in Minecraft. Your Minecraft needs the same mods as the server.
+Then double-click **MCSync** on your desktop (or `play.bat`) and join the server **`flexbois`** in Minecraft. Keep the MCSync window open while you play, even when someone else hosts. Your Minecraft needs the same mods as the server.
 
 ## Inviting a friend (the owner)
 1. Give them access:
@@ -138,6 +138,7 @@ For the secret, make up a long random string, for example the output of `[guid]:
 | `server_dir` | The server folder. mcsync **owns** this folder: git and rclone keep it matching the shared copy. |
 | `server_command` | How the server starts, run inside `server_dir`. For Forge or NeoForge use `"run.bat"`; otherwise something like `"java -Xmx6G -jar server.jar nogui"`. |
 | `server_port` | The port the real server listens on (default 25566). mcsync writes it into `server.properties`. |
+| `server_name` | The name to type in Minecraft (default `flexbois`). Setup adds it to the PC's hosts file, pointing at the forwarder. `localhost` always works too. `""` turns it off. |
 | `listen_port` | The forwarder port on your own PC (default 25565, so Minecraft only needs `localhost`). |
 | `pack_repo`, `pack_branch` | The GitHub repo URL and branch for the pack. |
 | `pack_token` | Optional. A fine-grained GitHub token for the pack repo that everyone shares, so nobody needs their own GitHub access. See *A shared GitHub token*. |
@@ -164,7 +165,7 @@ See *Inviting a friend* above. Each friend gets the world from B2 the first time
 
 ## Every day
 Double-click **MCSync** on your desktop (or `play.bat`). It updates mcsync itself and the modpack, then joins whoever is hosting or hosts for you.
-1. In Minecraft, add one server with address **`localhost`** and leave it there.
+1. In Minecraft, add one server with address **`flexbois`** and leave it there. Never use a Tailscale IP: it stops working when the host changes.
 2. When you're done hosting, type **`stop`** in the mcsync window and wait for "Released the host lock". **Don't just close the window:** Windows kills it before the upload can finish. If that does happen, the next time you start mcsync it uploads your changes first.
 3. While hosting, anything else you type goes to the server console (`say hi`, `op Steve`, …).
 4. When the host changes, you'll be disconnected. Wait for the new host to start (download plus modded startup, usually 1–2 minutes), then click the same server again. A client-side auto-reconnect mod can do that click for you.
